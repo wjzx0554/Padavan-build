@@ -1,11 +1,30 @@
 #!/usr/bin/env python3
 import argparse
 import difflib
+import hashlib
 import tarfile
+import urllib.request
 from pathlib import Path
 
 
 MAX_HOSTNAMES = 8
+HIBOY_FILES = {
+    "init.sh": (
+        "opt-script",
+        "script/init.sh",
+        "80624f8eed213f512366de101bb3542d0b1746aff0c78d342350824db6d1a552",
+    ),
+    "Sh45_wx_send.sh": (
+        "opt-script",
+        "script/Sh45_wx_send.sh",
+        "342a907452e3cd3561f281e2616b4bcd8730a810224f5a1f7f56f607cdb49fc6",
+    ),
+    "Advanced_Extensions_wxsend.asp": (
+        "opt-file",
+        "Advanced_Extensions_wxsendasp",
+        "93c1ceb2117341e67c341d05fe59c1a0e24594f31bb7029a95f957bc9feea5e4",
+    ),
+}
 
 
 def replace_once(path: Path, old: str, new: str) -> None:
@@ -401,9 +420,177 @@ patch_guard /tmp/script/_opt_script_check
     )
 
 
+def download_pinned_file(repository: str, revision: str, path: str, sha256: str) -> bytes:
+    url = f"https://raw.githubusercontent.com/hiboyhiboy/{repository}/{revision}/{path}"
+    request = urllib.request.Request(url, headers={"User-Agent": "Padavan-build"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        content = response.read()
+    digest = hashlib.sha256(content).hexdigest()
+    if digest != sha256:
+        raise RuntimeError(f"{url}: expected {sha256}, got {digest}")
+    return content
+
+
+def patch_shadowsocks_subscription(root: Path) -> None:
+    update_script = root / "trunk/user/shadowsocks/scripts/update_dlink.sh"
+    replace_once(
+        update_script,
+        "#!/bin/sh\n#===================================================================",
+        "#!/bin/sh\nexport PATH=/usr/sbin:/usr/bin:/sbin:/bin\n#===================================================================",
+    )
+
+    parser = root / "trunk/user/shadowsocks/ss/dlink.lua"
+    replace_once(
+        parser,
+        "local stdout = io.popen('curl -k -s --connect-timeout 15 --retry 5 \"' .. url .. '\"')",
+        "local stdout = io.popen('curl -k -s -A \"v2rayN/6.60\" --connect-timeout 15 --retry 5 \"' .. url .. '\"')",
+    )
+    replace_once(
+        parser,
+        "\t\tresult.alias = result.server .. ':' .. result.server_port",
+        "\t\tresult.alias = tostring(result.server or '') .. ':' .. tostring(result.server_port or '')",
+    )
+
+
+def add_wechat_push(
+    root: Path, hiboy_script_revision: str, hiboy_file_revision: str
+) -> None:
+    scripts = root / "trunk/user/scripts"
+    web_root = root / "trunk/user/www/n56u_ribbon_fixed"
+
+    revisions = {
+        "opt-script": hiboy_script_revision,
+        "opt-file": hiboy_file_revision,
+    }
+    downloaded = {}
+    for name, (repository, path, sha256) in HIBOY_FILES.items():
+        downloaded[name] = download_pinned_file(
+            repository, revisions[repository], path, sha256
+        )
+
+    init_script = scripts / "hiboy_init.sh"
+    init_script.write_bytes(downloaded["init.sh"])
+    wx_script = scripts / "Sh45_wx_send.sh"
+    wx_script.write_bytes(downloaded["Sh45_wx_send.sh"])
+
+    wx_page = downloaded["Advanced_Extensions_wxsend.asp"].decode("utf-8")
+    wx_page = wx_page.replace(
+        "show_menu(8,<% nvram_get_x(\"\", \"wxsend_L2\"); %>,<% nvram_get_x(\"\", \"wxsend_L3\"); %>);",
+        "show_menu(5,13,3);",
+    )
+    wx_page = wx_page.replace(
+        "Advanced_Extensions_app22.asp", "Advanced_WeChatPush.asp"
+    )
+    wx_page = wx_page.replace(
+        'name="sid_list" value="APP;LANHostConfig;General;"',
+        'name="sid_list" value="WeChatPush;LANHostConfig;General;"',
+    )
+    wx_page = wx_page.replace(
+        '<input type="hidden" name="action_script" value="">',
+        '<input type="hidden" name="action_script" value="wechat_push_apply.sh">',
+    )
+    wx_page = wx_page.replace(
+        "function button_updatewxsend(){",
+        "function button_updatewxsend(){\n"
+        "    document.form.action_script.value = \"wechat_push_apply.sh\";\n"
+        "    applyRule();\n"
+        "    return;",
+    )
+    (web_root / "Advanced_WeChatPush.asp").write_text(wx_page, encoding="utf-8")
+
+    state = web_root / "state.js"
+    replace_once(
+        state,
+        'tabtitle[12] = new Array("", "<#menu5_1_1#>","<#menu5_16_20#>");',
+        'tabtitle[12] = new Array("", "<#menu5_1_1#>","<#menu5_16_20#>","微信推送");',
+    )
+
+    variables = root / "trunk/user/httpd/variables.c"
+    wechat_fields = "\n".join(
+        f'\t\t\t{{"app_{index}", "", NULL, FALSE}},'
+        for index in [49, 50, 51, 52, 123, 124, 125, 126, 127, 128, 129, 130, 131]
+    )
+    replace_once(
+        variables,
+        "\tstruct svcLink svcLinks[] = {",
+        "\tstruct variable variables_WeChatPush[] = {\n"
+        + wechat_fields
+        + '\n\t\t\t{"scripts.app_30.sh", "File", NULL, FALSE},\n'
+        + '\t\t\t{"scripts.app_31.sh", "File", NULL, FALSE},\n'
+        + "\t\t\t{0,0,0,0}\n\t};\n\n"
+        + "\tstruct svcLink svcLinks[] = {",
+    )
+    replace_once(
+        variables,
+        '\t\t{"General",\t\t\tvariables_General},',
+        '\t\t{"General",\t\t\tvariables_General},\n'
+        '\t\t{"WeChatPush",\t\tvariables_WeChatPush},',
+    )
+    replace_once(
+        state,
+        'shadowsocks_array = new Array("","Shadowsocks.asp","Shadowsocks_log.asp");',
+        'shadowsocks_array = new Array("","Shadowsocks.asp","Shadowsocks_log.asp","Advanced_WeChatPush.asp");',
+    )
+
+    makefile = scripts / "Makefile"
+    replace_once(
+        makefile,
+        "\t$(ROMFSINST) -p +x $(THISDIR)/opt_guard_patch.sh /usr/bin/opt_guard_patch.sh",
+        "\t$(ROMFSINST) -p +x $(THISDIR)/opt_guard_patch.sh /usr/bin/opt_guard_patch.sh\n"
+        "\t$(ROMFSINST) -p +x $(THISDIR)/hiboy_init.sh /etc_ro/hiboy/init.sh\n"
+        "\t$(ROMFSINST) -p +x $(THISDIR)/Sh45_wx_send.sh /etc_ro/hiboy/Sh45_wx_send.sh",
+    )
+
+    installer = scripts / "wechat_push_install.sh"
+    installer.write_text(
+        '''#!/bin/sh
+
+mkdir -p /etc/storage/script /tmp/script
+cp -f /etc_ro/hiboy/init.sh /etc/storage/script/init.sh
+cp -f /etc_ro/hiboy/Sh45_wx_send.sh /etc/storage/script/Sh45_wx_send.sh
+chmod 755 /etc/storage/script/init.sh /etc/storage/script/Sh45_wx_send.sh
+cp -f /usr/bin/wechat_push_apply.sh /tmp/wechat_push_apply.sh
+chmod 755 /tmp/wechat_push_apply.sh
+
+/etc/storage/script/Sh45_wx_send.sh check >/dev/null 2>&1 &
+''',
+        encoding="utf-8",
+    )
+    replace_once(
+        makefile,
+        "\t$(ROMFSINST) -p +x $(THISDIR)/Sh45_wx_send.sh /etc_ro/hiboy/Sh45_wx_send.sh",
+        "\t$(ROMFSINST) -p +x $(THISDIR)/Sh45_wx_send.sh /etc_ro/hiboy/Sh45_wx_send.sh\n"
+        "\t$(ROMFSINST) -p +x $(THISDIR)/wechat_push_install.sh /usr/bin/wechat_push_install.sh",
+    )
+
+    apply_script = scripts / "wechat_push_apply.sh"
+    apply_script.write_text(
+        '''#!/bin/sh
+
+/etc/storage/script/Sh45_wx_send.sh start >/dev/null 2>&1 &
+mtd_storage.sh save >/dev/null 2>&1 &
+''',
+        encoding="utf-8",
+    )
+    replace_once(
+        makefile,
+        "\t$(ROMFSINST) -p +x $(THISDIR)/wechat_push_install.sh /usr/bin/wechat_push_install.sh",
+        "\t$(ROMFSINST) -p +x $(THISDIR)/wechat_push_install.sh /usr/bin/wechat_push_install.sh\n"
+        "\t$(ROMFSINST) -p +x $(THISDIR)/wechat_push_apply.sh /usr/bin/wechat_push_apply.sh",
+    )
+
+    autostart = scripts / "autostart.sh"
+    replace_once(
+        autostart,
+        "/usr/bin/opt_guard_patch.sh &",
+        "/usr/bin/opt_guard_patch.sh &\n/usr/bin/wechat_push_install.sh &",
+    )
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
+    parser.add_argument("--hiboy-script-revision", required=True)
+    parser.add_argument("--hiboy-file-revision", required=True)
     args = parser.parse_args()
     root = args.source.resolve()
     if not (root / "trunk").is_dir():
@@ -413,6 +600,10 @@ def main() -> None:
     patch_cloudflare_zone_detection(root)
     patch_ddns_webui(root)
     add_low_memory_guard(root)
+    patch_shadowsocks_subscription(root)
+    add_wechat_push(
+        root, args.hiboy_script_revision, args.hiboy_file_revision
+    )
     print(f"Customized Padavan source at {root}")
 
 

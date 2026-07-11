@@ -19,6 +19,8 @@ concurrency:
 env:
   SOURCE_REPOSITORY: https://github.com/MeIsReallyBa/padavan-4.4.git
   SOURCE_REVISION: 10893720a7a620869c920a8c6bde41eb28df573b
+  HIBOY_SCRIPT_REVISION: fb68d2f8a5b977d9f4da1a715f7bb26d9bf7a4d3
+  HIBOY_FILE_REVISION: 1fec5bbc186990dcef49c42f219c8f4a2902011a
   TNAME: RM2100
 
 jobs:
@@ -53,7 +55,9 @@ jobs:
 
       - name: Apply RM2100 customization
         run: |
-          sudo python3 scripts/customize-padavan.py /opt/rt-n56u
+          sudo python3 scripts/customize-padavan.py /opt/rt-n56u \
+            --hiboy-script-revision "$HIBOY_SCRIPT_REVISION" \
+            --hiboy-file-revision "$HIBOY_FILE_REVISION"
 
           verify_dir="$(mktemp -d)"
           tar -xf /opt/rt-n56u/trunk/user/inadyn/inadyn-2.8.1.tar.xz -C "$verify_dir"
