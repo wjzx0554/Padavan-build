@@ -1,62 +1,133 @@
-#修改TNAME: K2P 中的K2P为你需要编译的型号，注意名称要与configs/templates/目录下的名字相同
-name: Build Padavan
+name: Build RM2100 Padavan Lite
 
 on:
-  workflow_dispatch:    # 手动触发按钮
+  workflow_dispatch:
   push:
-    tags:
-    - 'v*'
+    branches:
+      - master
+    paths:
+      - ".github/workflows/build-padavan.yml"
+      - "scripts/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rm2100-padavan-lite
+  cancel-in-progress: true
+
+env:
+  SOURCE_REPOSITORY: https://github.com/MeIsReallyBa/padavan-4.4.git
+  SOURCE_REVISION: 10893720a7a620869c920a8c6bde41eb28df573b
+  TNAME: RM2100
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    if: github.event.repository.owner.id == github.event.sender.id
+    timeout-minutes: 180
 
     steps:
-    - name: Checkout
-      uses: actions/checkout@master
+      - name: Checkout customization
+        uses: actions/checkout@v4
 
-    - name: Initialization environment
-      env:
-        DEBIAN_FRONTEND: noninteractive
-      run: |
-        sudo apt-get update
-        sudo apt-get -y install unzip libtool-bin curl cmake gperf gawk flex bison nano xxd fakeroot \
-        cpio git python3-docutils gettext automake autopoint texinfo build-essential help2man \
-        pkg-config zlib1g-dev libgmp3-dev libmpc-dev libmpfr-dev libncurses5-dev libltdl-dev wget
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            automake autopoint bison build-essential cmake cpio curl fakeroot flex gawk \
+            gettext gperf help2man libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses5-dev libtool-bin nano pkg-config python3-docutils texinfo unzip \
+            wget xxd zlib1g-dev
 
-    - name: Clone source code
-      env:
-        KERNEL: 4.4
-      run: |
-        if [ $KERNEL = "4.4" ] ; then
-        git clone --depth=1 https://github.com/MeIsReallyBa/padavan-4.4.git /opt/rt-n56u
-        else
-        git clone --depth=1 https://github.com/chongshengB/rt-n56u.git /opt/rt-n56u
-        fi
-        cd /opt/rt-n56u/toolchain-mipsel
-        sh dl_toolchain.sh
-        mkdir -p /opt/images/
+      - name: Fetch pinned Padavan source
+        run: |
+          sudo git init /opt/rt-n56u
+          sudo git -C /opt/rt-n56u remote add origin "$SOURCE_REPOSITORY"
+          sudo git -C /opt/rt-n56u fetch --depth=1 origin "$SOURCE_REVISION"
+          sudo git -C /opt/rt-n56u checkout --detach FETCH_HEAD
+          sudo mkdir -p /opt/images
+          cd /opt/rt-n56u/toolchain-mipsel
+          sudo sh dl_toolchain.sh
 
-    - name: Build Firmware
-      env:
-        TNAME: RM2100
-      run: |
-        cd /opt/rt-n56u/trunk
-        cp -f configs/templates/$TNAME.config .config
-        sed -i '/CONFIG_FIRMWARE_INCLUDE_ADBYBY/d' .config
-        echo "CONFIG_FIRMWARE_INCLUDE_ADBYBY=n" >> .config
-        sed -i '/CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS/d' .config
-        echo "CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS=y" >> .config
-        sed -i '/CONFIG_FIRMWARE_INCLUDE_ALIDDNS/d' .config
-        echo "CONFIG_FIRMWARE_INCLUDE_ALIDDNS=y" >> .config
-        sudo ./clear_tree
-        sudo ./build_firmware_modify $TNAME 0
-        sudo mv -f images/*.trx /opt/images/
+      - name: Apply RM2100 customization
+        run: |
+          sudo python3 scripts/customize-padavan.py /opt/rt-n56u
 
-    - name: Upload packages
-      uses: actions/upload-artifact@master
-      if: always()
-      with:
-        name: Padavan-packages
-        path: /opt/images
+          verify_dir="$(mktemp -d)"
+          tar -xf /opt/rt-n56u/trunk/user/inadyn/inadyn-2.8.1.tar.xz -C "$verify_dir"
+          patch --dry-run -d "$verify_dir/inadyn-2.8.1" -p1 \
+            < /opt/rt-n56u/trunk/user/inadyn/inadyn-2.8.1.patch
+          rm -rf "$verify_dir"
+
+      - name: Configure lightweight firmware
+        working-directory: /opt/rt-n56u/trunk
+        run: |
+          sudo cp -f "configs/templates/$TNAME.config" .config
+
+          set_config() {
+            key="$1"
+            value="$2"
+            sudo sed -i "/^${key}=/d" .config
+            printf '%s=%s\n' "$key" "$value" | sudo tee -a .config >/dev/null
+          }
+
+          set_config CONFIG_FIRMWARE_INCLUDE_SHADOWSOCKS y
+          set_config CONFIG_FIRMWARE_INCLUDE_XRAY y
+          set_config CONFIG_FIRMWARE_INCLUDE_V2RAY n
+          set_config CONFIG_FIRMWARE_INCLUDE_TROJAN n
+          set_config CONFIG_FIRMWARE_INCLUDE_SSOBFS n
+
+          set_config CONFIG_FIRMWARE_INCLUDE_ADBYBY n
+          set_config CONFIG_FIRMWARE_INCLUDE_SMARTDNS n
+          set_config CONFIG_FIRMWARE_INCLUDE_ADGUARDHOME n
+          set_config CONFIG_FIRMWARE_INCLUDE_ZEROTIER n
+          set_config CONFIG_FIRMWARE_INCLUDE_ALIDDNS n
+          set_config CONFIG_FIRMWARE_INCLUDE_DDNSTO n
+          set_config CONFIG_FIRMWARE_INCLUDE_ALDRIVER n
+          set_config CONFIG_FIRMWARE_INCLUDE_SQM n
+          set_config CONFIG_FIRMWARE_INCLUDE_WIREGUARD n
+          set_config CONFIG_FIRMWARE_INCLUDE_FRPC n
+          set_config CONFIG_FIRMWARE_INCLUDE_FRPS n
+          set_config CONFIG_FIRMWARE_INCLUDE_OC n
+
+          set_config CONFIG_FIRMWARE_INCLUDE_OPENSSH n
+          set_config CONFIG_FIRMWARE_INCLUDE_DROPBEAR y
+          set_config CONFIG_FIRMWARE_INCLUDE_DROPBEAR_FAST_CODE n
+          set_config CONFIG_FIRMWARE_INCLUDE_SFTP n
+          set_config CONFIG_FIRMWARE_INCLUDE_VLMCSD n
+          set_config CONFIG_FIRMWARE_INCLUDE_HTOP n
+          set_config CONFIG_FIRMWARE_INCLUDE_IPERF3 n
+          set_config CONFIG_FIRMWARE_INCLUDE_MTR n
+          set_config CONFIG_FIRMWARE_INCLUDE_SOCAT n
+          set_config CONFIG_FIRMWARE_INCLUDE_OPENSSL_EXE n
+
+          set_config CONFIG_FIRMWARE_INCLUDE_CURL y
+          set_config CONFIG_FIRMWARE_INCLUDE_OPENSSL_EC y
+          set_config CONFIG_FIRMWARE_INCLUDE_IPSET y
+          set_config CONFIG_FIRMWARE_INCLUDE_SFE y
+          set_config CONFIG_FIRMWARE_INCLUDE_LANG_CN y
+          set_config CONFIG_FIRMWARE_ENABLE_IPV6 n
+
+          grep -E "CONFIG_FIRMWARE_INCLUDE_(SHADOWSOCKS|XRAY|V2RAY|TROJAN|DROPBEAR|OPENSSH|CURL)=" .config
+
+      - name: Build firmware
+        env:
+          GITHUB_ACTION: y
+        working-directory: /opt/rt-n56u/trunk
+        run: |
+          sudo ./clear_tree
+          sudo --preserve-env=GITHUB_ACTION ./build_firmware_modify "$TNAME" 0
+          sudo mv -f images/*.trx /opt/images/
+          sudo chown -R "$USER:$USER" /opt/images
+          sha256sum /opt/images/*.trx | tee /opt/images/SHA256SUMS
+          ls -lh /opt/images
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: RM2100-Padavan-Lite
+          path: /opt/images/
+          if-no-files-found: error
+          retention-days: 14
