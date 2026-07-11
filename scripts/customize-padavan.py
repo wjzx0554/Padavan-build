@@ -13,7 +13,7 @@ def replace_once(path: Path, old: str, new: str) -> None:
     count = content.count(old)
     if count != 1:
         raise RuntimeError(f"{path}: expected one anchor, found {count}")
-    path.write_text(content.replace(old, new), encoding="utf-8", newline="\n")
+    path.write_text(content.replace(old, new), encoding="utf-8")
 
 
 def add_nvram_fields(root: Path) -> None:
@@ -179,7 +179,6 @@ def patch_cloudflare_zone_detection(root: Path) -> None:
     patch_file.write_text(
         existing.rstrip() + f"\n\n# {marker}\n" + diff,
         encoding="utf-8",
-        newline="\n",
     )
 
 
@@ -342,6 +341,66 @@ function sync_cloudflare_fields() {{
     )
 
 
+def add_low_memory_guard(root: Path) -> None:
+    scripts = root / "trunk/user/scripts"
+    guard = scripts / "opt_guard_patch.sh"
+    guard.write_text(
+        '''#!/bin/sh
+
+patch_guard()
+{
+    target="$1"
+    [ -s "$target" ] || return 1
+    grep -q "codex-low-memory-guard" "$target" && return 0
+
+    awk '\\
+        $0 == "ps -w > /tmp/ps" {\\
+            print "memfree_kb=0";\\
+            print "while read key value rest; do";\\
+            print "    [ \\\"$key\\\" = \\\"MemFree:\\\" ] && memfree_kb=\\\"$value\\\" && break";\\
+            print "done < /proc/meminfo";\\
+            print "[ \\\"${memfree_kb:-0}\\\" -lt 12288 ] && exit 0";\\
+            print "ps -w > /tmp/ps.new || exit 0";\\
+            print "[ -s /tmp/ps.new ] || exit 0";\\
+            print "mv -f /tmp/ps.new /tmp/ps";\\
+            print "# codex-low-memory-guard";\\
+            next;\\
+        }\\
+        { print }\\
+    ' "$target" > "$target.codex" || return 1
+
+    chmod 755 "$target.codex"
+    mv -f "$target.codex" "$target"
+}
+
+attempt=0
+while [ "$attempt" -lt 60 ]; do
+    patch_guard /etc/storage/script/sh_opt_script_check.sh && break
+    attempt=$((attempt + 1))
+    sleep 5
+done
+
+patch_guard /tmp/script/_opt_script_check
+        ''',
+        encoding="utf-8",
+    )
+
+    makefile = scripts / "Makefile"
+    replace_once(
+        makefile,
+        "\t$(ROMFSINST) -p +x $(THISDIR)/autostart.sh /usr/bin/autostart.sh",
+        "\t$(ROMFSINST) -p +x $(THISDIR)/autostart.sh /usr/bin/autostart.sh\n"
+        "\t$(ROMFSINST) -p +x $(THISDIR)/opt_guard_patch.sh /usr/bin/opt_guard_patch.sh",
+    )
+
+    autostart = scripts / "autostart.sh"
+    replace_once(
+        autostart,
+        "#!/bin/sh\n#nvram set ntp_ready=0",
+        "#!/bin/sh\n/usr/bin/opt_guard_patch.sh &\n#nvram set ntp_ready=0",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("source", type=Path)
@@ -353,6 +412,7 @@ def main() -> None:
     add_nvram_fields(root)
     patch_cloudflare_zone_detection(root)
     patch_ddns_webui(root)
+    add_low_memory_guard(root)
     print(f"Customized Padavan source at {root}")
 
 

@@ -36,4 +36,6 @@
 
 固件关闭 OpenSSH（改用 Dropbear）、V2Ray 重复核心、Trojan、广告过滤、SmartDNS、AdGuard Home、ZeroTier、DDNSTO、SQM、WireGuard、FRP、VLMCSD、htop、iperf3、mtr、socat 和 IPv6。保留 `curl`，可供订阅更新和自建微信推送脚本使用。
 
+全局服务守护加入了低内存保护：空闲内存低于 12MB，或无法生成完整进程快照时跳过本轮检查，避免把 `fork` 失败误判成 V2Ray、ss_tproxy 死亡并并发重启，造成 dnsmasq 的 53 端口竞争和短时断网。内存恢复后守护会继续正常自愈。
+
 刷机前备份当前配置并确认设备确实是 Redmi AC2100 / `RM2100`。不要把该固件刷到小米 AC2100（`R2100`）或其他机型。
